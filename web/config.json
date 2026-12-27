@@ -1,9 +1,23 @@
 {
   "siteUrl": "https://dtjensen.github.io/moving-boxes/",
-  "clientId": "",
-  "driveId": "",
-  "folderId": "",
+  "clientId": "8f343644-4187-4023-bb69-d24fe0d47054",
+  "driveId": "036DDEB899675E82",
+  "folderId": "36DDEB899675E82!sb13adb94ea6443baa8ea7959a55fa650",
   "defaultCopies": 2,
-  "rooms": ["Kitchen", "Dining Room", "Living Room", "Primary Bedroom", "Primary Bathroom", "Bedroom 2", "Bedroom 3", "Office", "Garage", "Laundry"],
-  "destinations": ["Storage", "Temp Housing"]
+  "rooms": [
+    "Kitchen",
+    "Dining Room",
+    "Living Room",
+    "Primary Bedroom",
+    "Primary Bathroom",
+    "Bedroom 2",
+    "Bedroom 3",
+    "Office",
+    "Garage",
+    "Laundry"
+  ],
+  "destinations": [
+    "Storage",
+    "Temp Housing"
+  ]
 }
