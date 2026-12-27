@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving Boxes</title>
+<style>
+  :root { color-scheme: light dark; font: 17px -apple-system, system-ui, sans-serif; }
+  body { max-width: 34rem; margin: 0 auto; padding: 1rem; }
+  h1 { margin: .2rem 0 1rem; }
+  label { display: block; margin: .9rem 0 .25rem; font-weight: 600; }
+  select, textarea, input[type=search], input[type=number], button, .btn {
+    font: inherit; box-sizing: border-box; width: 100%; padding: .7rem; border-radius: .6rem; border: 1px solid #8886; }
+  button, .btn { display: block; text-align: center; margin-top: .6rem; cursor: pointer; background: #8882; color: inherit; }
+  .primary { background: #0a66c2; border-color: #0a66c2; color: #fff; }
+  .photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin-top: .6rem; }
+  .photos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: .4rem; }
+  .row { display: block; padding: .7rem 0; border-bottom: 1px solid #8884; color: inherit; text-decoration: none; }
+  #status { min-height: 1.4em; margin: .5rem 0; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<div id="status" role="status">Loading…</div>
+<main id="app"></main>
+<script src="vendor/msal-browser.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
