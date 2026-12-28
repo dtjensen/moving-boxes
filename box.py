@@ -9,6 +9,7 @@ TOKEN_CACHE = Path.home() / ".moving-boxes-token.json"
 GRAPH = "https://graph.microsoft.com/v1.0"
 SCOPES = ["Files.ReadWrite.All"]
 FOLDER = "MovingBoxes"
+FLAGS = {"openFirst": "Open first", "fragile": "Fragile", "heavy": "Heavy"}
 
 
 def load_config():
@@ -95,7 +96,8 @@ class Drive:
                  data=json.dumps(box, indent=2).encode(), headers={"Content-Type": "application/json"})
 
     def all_boxes(self):
-        return [b for b in (self.read_box(n) for n in self.box_numbers()) if b]
+        boxes = (self.read_box(n) for n in self.box_numbers())
+        return [b for b in boxes if b and not b.get("removed")]
 
     def photos(self, n):
         r = self.req("GET", self.path(f"boxes/{pad(n)}/photos:/children"), ok=(200, 404))
@@ -137,28 +139,74 @@ def cmd_set(a, cfg):
     d = Drive(cfg)
     for n in parse_boxes(a.boxes):
         box = d.read_box(n)
-        if not box:
-            print(f"Box {pad(n)} does not exist, skipped")
+        if not box or box.get("removed"):
+            print(f"Box {pad(n)} does not exist or was removed, skipped")
             continue
         for key, val in (("room", a.room), ("destination", a.dest), ("contents", a.contents), ("copies", a.copies)):
             if val is not None:
                 box[key] = val
+        for key in FLAGS:
+            if getattr(a, key) is not None:
+                box[key] = getattr(a, key)
         d.write_box(box)
         print(f"Updated box {pad(n)}")
 
 
+def flag_text(b):
+    return ", ".join(label for key, label in FLAGS.items() if b.get(key))
+
+
 def describe(b):
-    return f"{pad(b['box'])}  {b['room'] or '-':<18} {b['destination'] or '-':<13} {b['contents'].replace(chr(10), '; ')}"
+    flags = f"[{flag_text(b)}] " if flag_text(b) else ""
+    return (f"{pad(b['box'])}  {b['room'] or '-':<18} {b['destination'] or '-':<13} "
+            f"{flags}{b['contents'].replace(chr(10), '; ')}")
+
+
+def cmd_remove(a, cfg):
+    """Hide a box (or bring it back). Its number is never reused and its photos are kept."""
+    removing = a.cmd == "remove"
+    d = Drive(cfg)
+    for n in parse_boxes(a.boxes):
+        box = d.read_box(n)
+        if not box or bool(box.get("removed")) == removing:
+            print(f"Box {pad(n)}: nothing to do")
+            continue
+        if removing and not a.yes and input(f"Remove box {describe(box)}? [y/N] ").strip().lower() != "y":
+            continue
+        box["removed"] = removing
+        d.write_box(box)
+        print(f"{'Removed' if removing else 'Restored'} box {pad(n)}")
+
+
+cmd_restore = cmd_remove
 
 
 def cmd_list(a, cfg):
     boxes = Drive(cfg).all_boxes()
     words = [w.lower() for w in a.find]
     for b in boxes:
+        if any(getattr(a, key) and not b.get(key) for key in FLAGS):
+            continue
         if (a.room and b["room"] != a.room) or (a.dest and b["destination"] != a.dest):
             continue
         if all(w in describe(b).lower() for w in words):
             print(describe(b))
+
+
+def cmd_ai_key(a, cfg):
+    """Store (or remove) the Claude API key the phone page uses to list items in photos."""
+    from getpass import getpass
+    d = Drive(cfg)
+    if a.remove:
+        d.req("DELETE", d.path("ai.json").rstrip(), ok=(204, 404))
+        print("Key removed. Photos will upload without item lists.")
+        return
+    key = getpass("Paste the API key (nothing will show), then press Enter: ").strip()
+    if not key.startswith("sk-ant-"):
+        sys.exit("That does not look like a Claude API key. Nothing was saved.")
+    d.req("PUT", d.path("ai.json:/content"), data=json.dumps({"key": key}).encode(),
+          headers={"Content-Type": "application/json"})
+    print(f"Saved in your OneDrive {FOLDER} folder. Anyone you share that folder with can read it.")
 
 
 def cmd_rooms(a, cfg):
@@ -183,8 +231,13 @@ def cmd_labels(a, cfg):
         box = drive.read_box(n) if drive else blank_box(n, cfg["defaultCopies"])
         if box is None:
             sys.exit(f"Box {pad(n)} does not exist. Create it with 'box.py new', or use --offline.")
+        if box.get("removed"):
+            print(f"Box {pad(n)} was removed, skipped")
+            continue
         copies = a.copies or box.get("copies") or cfg["defaultCopies"]
         jobs += [box] * min(5, max(1, int(copies)))
+    if not jobs:
+        sys.exit("Nothing to print.")
     out = Path(a.out or ROOT / "out" / f"labels-{pad(min(numbers))}-{pad(max(numbers))}.pdf")
     out.parent.mkdir(parents=True, exist_ok=True)
     sheets, next_pos = make_pdf(out, jobs, cfg["siteUrl"], a.start, a.dx, a.dy, a.outline)
@@ -199,9 +252,9 @@ def cmd_export(a, cfg):
     wb = Workbook()
     ws = wb.active
     ws.title = "Boxes"
-    ws.append(["Box", "Permanent house room", "Now in", "Contents", "Photos", "Open"])
+    ws.append(["Box", "Permanent house room", "Now in", "Contents", "Photos", "Open", "Flags"])
     for b in d.all_boxes():
-        ws.append([b["box"], b["room"], b["destination"], b["contents"], len(d.photos(b["box"])), "Open box"])
+        ws.append([b["box"], b["room"], b["destination"], b["contents"], len(d.photos(b["box"])), "Open box", flag_text(b)])
         row = ws.max_row
         for col in (2, 3, 4):  # keep typed text from being read as a formula
             ws.cell(row, col).data_type = "s"
@@ -209,7 +262,7 @@ def cmd_export(a, cfg):
         link.hyperlink, link.style = f"{cfg['siteUrl']}?b={pad(b['box'])}", "Hyperlink"
         ws.cell(row, 1).number_format = "000"
         ws.cell(row, 4).alignment = Alignment(wrap_text=True, vertical="top")
-    for letter, width in zip("ABCDEF", (8, 20, 15, 60, 9, 12)):
+    for letter, width in zip("ABCDEFG", (8, 20, 15, 60, 9, 12, 28)):
         ws.column_dimensions[letter].width = width
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -252,8 +305,15 @@ def main():
     c = s.add_parser("set", help="edit one or more boxes"); c.add_argument("boxes")
     c.add_argument("--room"); c.add_argument("--dest", choices=cfg["destinations"]); c.add_argument("--contents")
     c.add_argument("--copies", **copies)
+    for key, label in FLAGS.items():  # --fragile / --no-fragile
+        c.add_argument("--" + label.lower().replace(" ", "-"), dest=key, action=argparse.BooleanOptionalAction)
     c = s.add_parser("list", help="list or search boxes"); c.add_argument("find", nargs="*")
     c.add_argument("--room"); c.add_argument("--dest", choices=cfg["destinations"])
+    for key, label in FLAGS.items():
+        c.add_argument("--" + label.lower().replace(" ", "-"), dest=key, action="store_true")
+    c = s.add_parser("remove", help="remove boxes"); c.add_argument("boxes"); c.add_argument("--yes", action="store_true")
+    c = s.add_parser("restore", help="bring back removed boxes"); c.add_argument("boxes")
+    c = s.add_parser("ai-key", help="turn photo item lists on or off"); c.add_argument("--remove", action="store_true")
     c = s.add_parser("rooms", help="list/add/remove rooms")
     c.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"]); c.add_argument("name", nargs="?")
     s.add_parser("export", help="rebuild inventory.xlsx in OneDrive")
@@ -262,7 +322,7 @@ def main():
     a = p.parse_args()
     if a.cmd == "new" and not 1 <= a.count <= 200:
         p.error("count must be 1-200")
-    globals()[f"cmd_{a.cmd}"](a, cfg)
+    globals()[f"cmd_{a.cmd.replace('-', '_')}"](a, cfg)
 
 
 if __name__ == "__main__":

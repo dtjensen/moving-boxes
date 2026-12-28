@@ -33,11 +33,21 @@ def draw(c, x, y, box, url):
     c.drawString(tx, y + H - 0.3 * inch, "BOX")
     fit(c, n, tx, y + H - 0.82 * inch, tw, 40)
     if box["room"]:
-        fit(c, box["room"], tx, y + 0.78 * inch, tw, 17)
+        fit(c, box["room"], tx, y + 0.84 * inch, tw, 17)
     else:
         c.setFont("Helvetica", 10)
-        c.drawString(tx, y + 0.78 * inch, "Room:")
-        c.line(tx + 0.45 * inch, y + 0.77 * inch, tx + tw, y + 0.77 * inch)
+        c.drawString(tx, y + 0.86 * inch, "Room:")
+        c.line(tx + 0.45 * inch, y + 0.85 * inch, tx + tw, y + 0.85 * inch)
+    flags = [name for key, name in (("openFirst", "OPEN FIRST"), ("fragile", "FRAGILE"), ("heavy", "HEAVY"))
+             if box.get(key)]
+    if flags:
+        fit(c, "  •  ".join(flags), tx, y + 0.64 * inch, tw, 11)
+    elif not box["destination"]:  # not packed yet: tick by hand
+        for i, name in enumerate(("Open first", "Fragile", "Heavy")):
+            bx = tx + (0, 0.82, 1.45)[i] * inch
+            c.rect(bx, y + 0.62 * inch, 0.11 * inch, 0.11 * inch)
+            c.setFont("Helvetica", 7.5)
+            c.drawString(bx + 0.14 * inch, y + 0.64 * inch, name)
     if box["destination"]:
         c.rect(tx, y + 0.2 * inch, tw, 0.36 * inch, fill=1, stroke=0)
         c.setFillGray(1)

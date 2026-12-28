@@ -39,6 +39,10 @@ Data lives in your personal OneDrive folder `MovingBoxes`; `inventory.xlsx` is g
 | `python box.py set 3 --room Kitchen --dest Storage` | Edit (also `--contents`, `--copies`) |
 | `python box.py set 1-6 --dest Storage` | Edit many at once |
 | `python box.py list mixer` | Search |
+| `python box.py set 3 --fragile --heavy` | Flags: `--open-first`, `--fragile`, `--heavy` (`--no-...` clears) |
+| `python box.py list --open-first` | Show flagged boxes |
+| `python box.py remove 7` / `restore 7` | Remove or bring back a box (number is never reused, photos kept) |
+| `python box.py ai-key` | Turn on item lists from photos (`--remove` turns off) |
 | `python box.py rooms add "Guest Room"` | Change room list, then `deploy` |
 | `python box.py export` | Rebuild `inventory.xlsx` |
 | `python box.py deploy` | Publish changes to the phone page |

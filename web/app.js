@@ -4,6 +4,8 @@ const SCOPES = ["Files.ReadWrite.All"];
 const app = document.getElementById("app");
 const statusEl = document.getElementById("status");
 let cfg, pca;
+const FLAGS = { openFirst: "Open first", fragile: "Fragile", heavy: "Heavy" };
+const flagText = (b) => Object.keys(FLAGS).filter((k) => b[k]).map((k) => FLAGS[k]).join(", ");
 
 const say = (t) => { statusEl.textContent = t || ""; };
 const pad = (n) => String(n).padStart(3, "0");
@@ -75,6 +77,53 @@ async function shrink(file) {
   return new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.82));
 }
 
+// The API key lives in the private OneDrive folder (box.py ai-key), never in this public code.
+async function readAiKey() {
+  const res = await graph(at("ai.json"));
+  if (res.status === 404) return null;
+  const meta = await check(res).json();
+  return (await (await fetch(meta["@microsoft.graph.downloadUrl"], { cache: "no-store" })).json()).key;
+}
+
+const ITEM_PROMPT = "This photo was taken while packing a moving box. List the belongings being packed, " +
+  "one per line, each starting with '- '. Use short, searchable names and add a count like '(x3)' when there " +
+  "is more than one. Skip the box, packing material, furniture in the background and people. " +
+  "Reply with only the list, or NONE if there is nothing to list.";
+
+async function listItems(key, blob) {
+  const data = await new Promise((done, fail) => {
+    const reader = new FileReader();
+    reader.onload = () => done(reader.result.split(",")[1]);
+    reader.onerror = () => fail(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: "claude-haiku-5-5", max_tokens: 4000, output_config: { effort: "low" },
+      messages: [{ role: "user", content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
+        { type: "text", text: ITEM_PROMPT },
+      ] }],
+    }),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error?.message || `error ${res.status}`);
+  const text = body.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  return text.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("- "));
+}
+
+// Add only lines that are not already there, keeping anything typed by hand.
+function addItems(current, items) {
+  const have = new Set(current.split("\n").map((l) => l.trim().toLowerCase()));
+  const fresh = items.filter((item) => !have.has(item.toLowerCase()) && have.add(item.toLowerCase()));
+  return { text: [current.trimEnd(), ...fresh].filter(Boolean).join("\n"), count: fresh.length };
+}
+
 function picker(labelText, attrs, onFiles) {
   const input = el("input", { type: "file", accept: "image/*", ...attrs });
   input.onchange = () => { const files = [...input.files]; input.value = ""; onFiles(files); };
@@ -96,6 +145,19 @@ async function showBox(n) {
   }
   const { data } = found;
   let etag = found.etag, dirty = false;
+  const setRemoved = async (removed) => {
+    data.removed = removed;
+    etag = await writeBox(data, etag);
+    window.onbeforeunload = null;
+    await showBox(n);
+  };
+  if (data.removed) {
+    window.onbeforeunload = null;
+    const restore = el("button", { className: "primary", textContent: "Restore box" });
+    restore.onclick = () => run(() => setRemoved(false));
+    app.append(el("h1", { textContent: `Box ${pad(n)}` }), el("p", { textContent: "This box was removed." }), restore, home());
+    return say("");
+  }
 
   const choice = (list, value) => {
     const s = el("select");
@@ -105,45 +167,82 @@ async function showBox(n) {
   };
   const room = choice(cfg.rooms, data.room), dest = choice(cfg.destinations, data.destination);
   const contents = el("textarea", { rows: 6, value: data.contents, placeholder: "One item per line. Use the mic on the keyboard to dictate." });
-  room.oninput = dest.oninput = contents.oninput = () => { dirty = true; say("Not saved yet"); };
+  const flags = Object.entries(FLAGS).map(([key, text]) => {
+    const input = el("input", { type: "checkbox", checked: Boolean(data[key]) });
+    return { key, input, node: el("label", { className: "check" }, input, ` ${text}`) };
+  });
+  const changed = () => { dirty = true; say("Not saved yet"); };
+  room.oninput = dest.oninput = contents.oninput = changed;
+  flags.forEach((f) => { f.input.onchange = changed; });
 
   const save = el("button", { className: "primary", textContent: "Save" });
-  save.onclick = () => run(async () => {
+  const saveBox = async () => {
     say("Saving…");
     Object.assign(data, { room: room.value, destination: dest.value, contents: contents.value });
+    flags.forEach((f) => { data[f.key] = f.input.checked; });
     etag = await writeBox(data, etag);
     dirty = false;
     say("Saved ✓");
-  });
+  };
+  save.onclick = () => run(saveBox);
 
   const grid = el("div", { className: "photos" });
   const showPhotos = async () => {
     const items = await children(`boxes/${pad(n)}/photos`, "?$expand=thumbnails");
-    grid.replaceChildren(...items.map((p) => el("a", { href: p.webUrl, target: "_blank" },
-      el("img", { src: p.thumbnails?.[0]?.medium?.url || p["@microsoft.graph.downloadUrl"], alt: p.name }))));
+    grid.replaceChildren(...items.map((p) => {
+      const remove = el("button", { textContent: "Delete" });
+      remove.onclick = () => run(async () => {
+        if (!confirm("Delete this photo?")) return;
+        say("Deleting photo…");
+        const res = await graph(`/drives/${cfg.driveId}/items/${p.id}`, { method: "DELETE" });
+        if (res.status !== 404) check(res);
+        await showPhotos();
+        say(`Photo deleted ✓${dirty ? " — text not saved yet" : ""}`);
+      });
+      return el("div", {}, el("a", { href: p.webUrl, target: "_blank" },
+        el("img", { src: p.thumbnails?.[0]?.medium?.url || p["@microsoft.graph.downloadUrl"], alt: p.name })), remove);
+    }));
   };
   const upload = (files) => run(async () => {
-    let done = 0;
+    let done = 0, added = 0, aiProblem = "", key = null;
+    try { key = await readAiKey(); } catch (e) { aiProblem = e.message; }
     for (const file of files) {
       say(`Uploading photo ${done + 1} of ${files.length}…`);
       const name = `${new Date().toISOString().replace(/[:.]/g, "-")}-${done}.jpg`;
+      const photo = await shrink(file);
       check(await graph(at(`boxes/${pad(n)}/photos/${name}:/content`),
-        { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: await shrink(file) }));
+        { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: photo }));
       done++;
+      if (!key) continue;
+      say(`Listing items in photo ${done} of ${files.length}…`);
+      try {
+        const result = addItems(contents.value, await listItems(key, photo));
+        contents.value = result.text;
+        added += result.count;
+        if (result.count) dirty = true;
+      } catch (e) { console.error(e); aiProblem = e.message; }
     }
     await showPhotos();
-    say(`${done} photo(s) uploaded ✓${dirty ? " — text not saved yet" : ""}`);
+    if (added) await saveBox();
+    say(`${done} photo(s) uploaded ✓` + (added ? ` — ${added} item(s) added and saved` : dirty ? " — text not saved yet" : "")
+      + (aiProblem ? ` — could not list items: ${aiProblem}` : ""));
+  });
+
+  const removeBox = el("button", { className: "danger", textContent: "Remove box" });
+  removeBox.onclick = () => run(async () => {
+    if (confirm(`Remove box ${pad(n)}? You can restore it later by scanning its label.`)) await setRemoved(true);
   });
 
   app.append(
     el("h1", { textContent: `Box ${pad(n)}` }),
     el("label", { textContent: "Room in the permanent house" }), room,
     el("label", { textContent: "Where it goes now" }), dest,
-    el("label", { textContent: "Contents" }), contents, save,
+    el("label", { textContent: "Contents" }), contents,
+    ...flags.map((f) => f.node), save,
     el("label", { textContent: "Photos" }),
     picker("📷 Take photo", { capture: "environment" }, upload),
     picker("Choose from library", { multiple: true }, upload),
-    grid, home());
+    grid, home(), removeBox);
   window.onbeforeunload = () => (dirty ? true : null);
   say("");
   await showPhotos();
@@ -157,7 +256,7 @@ async function showList() {
   const boxes = [];
   for (let i = 0; i < folders.length; i += 6) {
     const batch = await Promise.all(folders.slice(i, i + 6).map((f) => readBox(Number(f.name))));
-    boxes.push(...batch.filter(Boolean).map((b) => b.data));
+    boxes.push(...batch.filter((b) => b && !b.data.removed).map((b) => b.data));
   }
   boxes.sort((a, b) => a.box - b.box);
   const search = el("input", { type: "search", placeholder: "Search contents, room, storage…" });
@@ -165,11 +264,11 @@ async function showList() {
   const render = () => {
     const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
     list.replaceChildren(...boxes.filter((b) => {
-      const text = `${pad(b.box)} ${b.room} ${b.destination} ${b.contents}`.toLowerCase();
+      const text = `${pad(b.box)} ${b.room} ${b.destination} ${flagText(b)} ${b.contents}`.toLowerCase();
       return words.every((w) => text.includes(w));
     }).map((b) => el("a", { className: "row", href: `?b=${pad(b.box)}` },
       el("strong", { textContent: `${pad(b.box)} · ${b.room || "no room"} · ${b.destination || "—"}` }),
-      el("div", { textContent: b.contents.slice(0, 90) }))));
+      el("div", { textContent: [flagText(b).toUpperCase(), b.contents.slice(0, 90)].filter(Boolean).join(" — ") }))));
   };
   search.oninput = render;
   app.replaceChildren(el("h1", { textContent: `${boxes.length} boxes` }), search, list);
